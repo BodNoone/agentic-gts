@@ -43,11 +43,6 @@ def test_fan_rows_recover_smooth_local_directions():
         error = math.remainder(box.yaw - expected, math.pi / 2)
         assert abs(math.degrees(error)) < 2, box.meta
         assert box.size[1] < 1.1
-        audit = box.meta["orientation_refine"]
-        assert audit["status"] == "refined"
-        assert audit["center_before"] is not None
-        assert len(audit["candidate_fits"]) == 2
-        assert audit["span_x"] and audit["span_y"]
 
 
 def test_straight_row_corrects_bad_seed_without_rotating_neighbors():
@@ -91,11 +86,6 @@ def test_local_refine_corrects_wrong_seed_axis_family_and_recenters():
                                           math.pi / 2))) < 2
     assert box.size[0] > box.size[1]
     assert np.linalg.norm(np.asarray(box.center[:2]) - [10, 20]) < .20
-    audit = box.meta["orientation_refine"]
-    assert audit["old_yaw_deg"] < 0
-    assert audit["base_yaw_deg"] > 80
-    assert audit["candidate_fits"][0]["yaw_deg"] > 80
-    assert audit["candidate_fits"][1]["yaw_deg"] > 170
 
 
 def test_local_refine_uses_seed_obb_and_centered_fit_not_neighbor_aabb():
@@ -108,4 +98,3 @@ def test_local_refine_uses_seed_obb_and_centered_fit_not_neighbor_aabb():
     assert abs(box.center[0] - 10) < .05
     assert abs(box.center[1] - 10) < .20
     assert box.size[1] < 1.1
-    assert box.meta["orientation_refine"]["pool_points"] < len(own) + len(neighbor)

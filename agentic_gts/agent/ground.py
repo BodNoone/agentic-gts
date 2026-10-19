@@ -1068,6 +1068,9 @@ def _fit_region_box(points: np.ndarray, rect, min_pts: int = 60,
         q = core[:, :2] - core[:, :2].mean(axis=0)
         _, evecs = np.linalg.eigh(q.T @ q)
         theta = math.atan2(evecs[1, -1], evecs[0, -1])
+        # `theta` is PCA's LONG axis. Fold only by pi for representation;
+        # folding by pi/2 loses whether the long axis is the x or y family.
+        theta_long = math.remainder(theta, math.pi)
         dyaw = math.remainder(theta, math.pi / 2.0)
         if abs(dyaw) >= math.radians(_ORIENT_SNAP_DEG):
             ct, st = math.cos(theta), math.sin(theta)
@@ -1089,7 +1092,7 @@ def _fit_region_box(points: np.ndarray, rect, min_pts: int = 60,
                           f"{math.degrees(dyaw):+.1f} deg "
                           f"(footprint {dx * dy:.2f} -> "
                           f"{dx2 * dy2:.2f} m2)")
-                    dx, dy, yaw_fit = dx2, dy2, dyaw
+                    dx, dy, yaw_fit = dx2, dy2, theta_long
     c = (c_rot if c_rot is not None
          else np.array([(x_lo + x_hi) / 2.0, (y_lo + y_hi) / 2.0]))
     # Ride the LONG side on the yaw axis (size[0]): a row that runs
@@ -1162,7 +1165,6 @@ def _refine_layout_directions(boxes, points, frame_yaw, mesh_mode=False):
     cells = points[indices, :2]
     tree = cKDTree(cells)
     votes, strengths, pools = [], [], []
-    pool_counts = []
     wrap = lambda a: (a + math.pi / 4) % (math.pi / 2) - math.pi / 4
     for box in boxes:
         # Ownership is tested in the seed OBB's local frame. A circular
@@ -1181,7 +1183,6 @@ def _refine_layout_directions(boxes, points, frame_yaw, mesh_mode=False):
                      & (np.abs(own_cells[:, 1]) <= half[1] + .12))
         sample = cells[cell_keep]
         pools.append(pool)
-        pool_counts.append((int(own.sum()), int(cell_keep.sum())))
         vote, strength = None, 0.
         if len(sample) >= 40:
             # Sample deterministically; nearby tangents preserve individual
@@ -1213,7 +1214,6 @@ def _refine_layout_directions(boxes, points, frame_yaw, mesh_mode=False):
         strengths.append(strength)
 
     centers = np.array([b.center[:2] for b in boxes])
-    audit = []
     for i, box in enumerate(boxes):
         chosen, source = votes[i], "local_tangents"
         distance = np.linalg.norm(centers - centers[i], axis=1)
@@ -1246,33 +1246,7 @@ def _refine_layout_directions(boxes, points, frame_yaw, mesh_mode=False):
                     if (chosen is None or strengths[i] < .65
                             or abs(wrap(chosen - predicted)) <= math.radians(4)):
                         chosen, source = predicted, "neighbor_trend"
-        seed_center = tuple(float(v) for v in box.center)
-        seed_size = tuple(float(v) for v in box.size)
-        seed_yaw = float(box.yaw)
         if chosen is None or len(pools[i]) < 60:
-            record = {
-                "box_id": box.box_id,
-                "status": "unchanged",
-                "reason": ("no_local_direction_vote" if chosen is None
-                           else "too_few_owned_points"),
-                "source": source,
-                "view": box.meta.get("view"),
-                "view_file": box.meta.get("view_file"),
-                "rect_id": box.meta.get("rect_id"),
-                "center_before": seed_center,
-                "size_before": seed_size,
-                "old_yaw_deg": math.degrees(seed_yaw),
-                "frame_yaw_deg": math.degrees(frame_yaw),
-                "local_vote_deg": (None if votes[i] is None else
-                                   math.degrees(votes[i])),
-                "chosen_delta_deg": (None if chosen is None else
-                                     math.degrees(chosen)),
-                "vote_strength": strengths[i],
-                "pool_points": pool_counts[i][0],
-                "pool_cells": pool_counts[i][1],
-                "ownership": "seed_obb_margin_0.12m"}
-            box.meta["orientation_refine"] = record
-            audit.append(record)
             continue
         base = frame_yaw + chosen
         # Tangent votes identify an unoriented orthogonal frame (mod 90 deg).
@@ -1286,94 +1260,20 @@ def _refine_layout_directions(boxes, points, frame_yaw, mesh_mode=False):
         sx = _region_axis_span(rotated[:, 0], mesh_mode=mesh_mode)
         sy = _region_axis_span(rotated[:, 1], mesh_mode=mesh_mode)
         if sx is None or sy is None or sx[1] - sx[0] < .30 or sy[1] - sy[0] < .20:
-            record = {
-                "box_id": box.box_id, "status": "unchanged",
-                "reason": "invalid_span_fit", "source": source,
-                "view": box.meta.get("view"),
-                "view_file": box.meta.get("view_file"),
-                "rect_id": box.meta.get("rect_id"),
-                "center_before": seed_center, "size_before": seed_size,
-                "old_yaw_deg": math.degrees(seed_yaw),
-                "base_yaw_deg": math.degrees(yaw),
-                "span_x": None if sx is None else list(map(float, sx)),
-                "span_y": None if sy is None else list(map(float, sy)),
-                "vote_strength": strengths[i],
-                "pool_points": pool_counts[i][0],
-                "pool_cells": pool_counts[i][1]}
-            box.meta["orientation_refine"] = record
-            audit.append(record)
             continue
         dx, dy = float(sx[1] - sx[0]), float(sy[1] - sy[0])
-        base_yaw = float(yaw)
-        base_center = _rot_xy(np.array([[(sx[0] + sx[1]) / 2,
-                                         (sy[0] + sy[1]) / 2, 0.]]), yaw)[0]
-        base_center += np.asarray(box.center, dtype=float)
-        candidate_fits = [{"yaw_deg": math.degrees(base_yaw),
-                           "center": [float(base_center[0]),
-                                      float(base_center[1])],
-                           "size": [dx, dy], "long_axis": "x"}]
-        alternate_center = _rot_xy(np.array([[(sy[0] + sy[1]) / 2,
-                                             (-(sx[0] + sx[1]) / 2), 0.]]),
-                                   base_yaw + math.pi / 2.0)[0]
-        alternate_center += np.asarray(box.center, dtype=float)
-        candidate_fits.append({
-            "yaw_deg": math.degrees(base_yaw + math.pi / 2.0),
-            "center": [float(alternate_center[0]),
-                       float(alternate_center[1])],
-            "size": [dy, dx], "long_axis": "y_swapped"})
         if dy > dx:
             # OrientedBox.size[0] is the along-row/long axis throughout
             # Stage C and Stage F. Rotating the frame by 90 degrees changes
             # local coordinates to (old_y, -old_x).
             yaw += math.pi / 2.0
             sx, sy = (sy[0], sy[1]), (-sx[1], -sx[0])
-        old_yaw = box.yaw
         middle = _rot_xy(np.array([[(sx[0] + sx[1]) / 2,
                                     (sy[0] + sy[1]) / 2, 0.]]), yaw)[0]
         middle += np.asarray(box.center, dtype=float)
         box.center = (float(middle[0]), float(middle[1]), box.center[2])
         box.size = (float(sx[1] - sx[0]), float(sy[1] - sy[0]), box.size[2])
         box.yaw = yaw
-        record = {"box_id": box.box_id, "status": "refined",
-                  "reason": "long_axis_normalized_from_local_spans",
-                  "source": source, "view": box.meta.get("view"),
-                  "view_file": box.meta.get("view_file"),
-                  "neighbors": [{"box_id": boxes[j].box_id,
-                                 "view": boxes[j].meta.get("view"),
-                                 "view_file": boxes[j].meta.get("view_file"),
-                                 "distance_m": float(distance[j]),
-                                 "vote_deg": math.degrees(votes[j]),
-                                 "strength": strengths[j]} for j in near],
-                  "pool_seed_local_range": {
-                      "min": np.min(_rot_xy(pools[i] - np.asarray(seed_center),
-                                            -seed_yaw), axis=0).tolist(),
-                      "max": np.max(_rot_xy(pools[i] - np.asarray(seed_center),
-                                            -seed_yaw), axis=0).tolist()},
-                  "rect_id": box.meta.get("rect_id"),
-                  "center_before": seed_center, "size_before": seed_size,
-                  "center_after": [float(box.center[0]), float(box.center[1])],
-                  "size_after": [float(box.size[0]), float(box.size[1])],
-                  "candidate_fits": candidate_fits,
-                  "old_yaw_deg": math.degrees(old_yaw),
-                  "frame_yaw_deg": math.degrees(frame_yaw),
-                  "base_yaw_deg": math.degrees(base_yaw),
-                  "axis_swapped": bool(dy > dx),
-                  "center_shift_m": float(np.linalg.norm(
-                      np.asarray(box.center[:2]) - np.asarray(seed_center[:2]))),
-                  "area_ratio": float(box.size[0] * box.size[1]
-                                      / max(seed_size[0] * seed_size[1], 1e-9)),
-                  "yaw_deg": math.degrees(yaw), "vote_strength": strengths[i],
-                  "local_delta_deg": None if votes[i] is None else math.degrees(votes[i]),
-                  "local_vote_deg": None if votes[i] is None else math.degrees(votes[i]),
-                  "chosen_delta_deg": math.degrees(chosen),
-                  "span_x": list(map(float, sx)),
-                  "span_y": list(map(float, sy)),
-                  "pool_points": pool_counts[i][0],
-                  "pool_cells": pool_counts[i][1],
-                  "ownership": "seed_obb_margin_0.12m"}
-        box.meta["orientation_refine"] = record
-        audit.append(record)
-    print(f"[ground] local direction refinement: {len(audit)}/{len(boxes)} seeds")
     return boxes
 
 
@@ -2141,7 +2041,7 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
     row_rects = []                   # row-frame AABBs, for the recall net
     fitted_rects = []                # row-frame footprints of FITTED boxes
 
-    def _fit_ground_rect(rect_r, source: str = "nadir", view_file=None) -> int:
+    def _fit_ground_rect(rect_r, source: str = "nadir") -> int:
         """Fit one row-frame rect; append its boxes. Returns the number
         of boxes appended. `source` tags the box's view ("nadir" /
         "tilt"): the dedup and the adjacency merge both rank and pair
@@ -2176,7 +2076,6 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
                               size=bb.size, yaw=yaw + float(bb.yaw),
                               device_type=DeviceType.RACK,
                                meta={"grounded": True, "view": source,
-                                     "view_file": view_file,
                                     "n_pts": bb.meta.get("n_pts", 0),
                                     "rect_id": bb.meta.get("rect_id")})
             boxes.append(box)
@@ -2206,7 +2105,7 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
                 continue
             rect_r = _frame_rect(cam_v, _shift_rect(r, off_v), 1.0)
             row_rects.append(rect_r)
-            _fit_ground_rect(rect_r, view_file=v[4])
+            _fit_ground_rect(rect_r)
     # PASS 2 -- tilt views are RECALL-ONLY (user report: red boxes
     # merging devices the colored rects showed apart): a tilted
     # camera's back-projection is perspective-INFLATED (the image rect
@@ -2256,7 +2155,7 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
             if _rect_covered_frac(rect_r, fitted_rects + row_rects) >= 0.25:
                 tilt_skipped += 1
                 continue
-            tilt_added += _fit_ground_rect(rect_r, source="tilt", view_file=v[4])
+            tilt_added += _fit_ground_rect(rect_r, source="tilt")
     if tilt_added or tilt_skipped:
         print(f"[ground] tilt recall views: {tilt_added} box(es) added, "
               f"{tilt_skipped} rect(s) skipped (touch nadir-grounded area)")
@@ -2388,12 +2287,6 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
     merged = [b for b in boxes if b.meta.get("merged_from")]
     if merged:
         _refine_layout_directions(merged, world_fit, yaw, mesh_mode=is_mesh)
-    if out_dir:
-        import json
-        with open(os.path.join(out_dir, "orientation_refine.json"), "w",
-                  encoding="utf-8") as f:
-            json.dump([{"box_id": b.box_id, **b.meta.get("orientation_refine", {})}
-                       for b in boxes], f, indent=2)
     # drop "fat blob" boxes (user report: a huge box covering aisles and
     # junk): cheap geometric guard BEFORE the expensive local refine --
     # no device row is deeper than _MAX_DEVICE_SPAN on its SHORTER axis.
