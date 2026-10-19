@@ -1251,8 +1251,10 @@ def _refine_layout_directions(boxes, points, frame_yaw, mesh_mode=False):
                                                "vote_strength": strengths[i]}
             continue
         base = frame_yaw + chosen
-        # Keep the length axis in the seed's nearest orthogonal family.
-        yaw = base + round((box.yaw - base) / (math.pi / 2)) * (math.pi / 2)
+        # Tangent votes identify an unoriented orthogonal frame (mod 90 deg).
+        # Resolve its axis family from fitted spans, not old seed yaw: the
+        # seed may itself be the bad 90-degree branch being corrected.
+        yaw = base
         # Fit around this seed's center. Rotating world coordinates around the
         # origin shifts every box in a large room and can pull in a neighbor.
         relative = pools[i] - np.asarray(box.center, dtype=float)
@@ -1264,11 +1266,10 @@ def _refine_layout_directions(boxes, points, frame_yaw, mesh_mode=False):
         dx, dy = float(sx[1] - sx[0]), float(sy[1] - sy[0])
         if dy > dx:
             # OrientedBox.size[0] is the along-row/long axis throughout
-            # Stage C and Stage F. A local PCA can return the orthogonal
-            # family on a clipped or nearly square patch; normalize here so
-            # a valid seed cannot appear rotated by 90 degrees downstream.
+            # Stage C and Stage F. Rotating the frame by 90 degrees changes
+            # local coordinates to (old_y, -old_x).
             yaw += math.pi / 2.0
-            sx, sy = sy, sx
+            sx, sy = (sy[0], sy[1]), (-sx[1], -sx[0])
         old_yaw = box.yaw
         middle = _rot_xy(np.array([[(sx[0] + sx[1]) / 2,
                                     (sy[0] + sy[1]) / 2, 0.]]), yaw)[0]

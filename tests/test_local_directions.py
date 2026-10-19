@@ -67,13 +67,25 @@ def test_independent_slanted_structure_keeps_strong_local_evidence():
 
 
 def test_local_refine_normalizes_pca_short_axis_to_long_box_axis():
-    # The cloud is long along local Y while the seed's declared long axis is
-    # X. The corrected OBB must swap size axes and rotate by 90 degrees once.
+    # Recover the long axis from local spans, not the erroneous seed family.
     points = _surface(np.array([0., 0.]), math.pi / 2)
     box = OrientedBox(center=(0, 0, 1), size=(.8, 3.2, 2), yaw=0.0)
     _refine_layout_directions([box], points, 0.0, mesh_mode=True)
     assert box.size[0] > box.size[1]
     assert abs(math.remainder(box.yaw - math.pi / 2, math.pi)) < .02
+
+
+def test_local_refine_corrects_wrong_seed_axis_family_and_recenters():
+    points = _surface(np.array([10., 20.]), math.radians(88.8))
+    # The seed follows the bad PCA branch while the surface runs near 90 deg.
+    box = OrientedBox(center=(10, 20, 1), size=(.8, 3.2, 2),
+                      yaw=math.radians(-5.05))
+    _refine_layout_directions([box], points, math.radians(91.57),
+                              mesh_mode=True)
+    assert abs(math.degrees(math.remainder(box.yaw - math.radians(88.8),
+                                          math.pi / 2))) < 2
+    assert box.size[0] > box.size[1]
+    assert np.linalg.norm(np.asarray(box.center[:2]) - [10, 20]) < .20
 
 
 def test_local_refine_uses_seed_obb_and_centered_fit_not_neighbor_aabb():
