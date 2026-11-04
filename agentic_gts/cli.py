@@ -55,6 +55,8 @@ def cmd_run(args):
         if getattr(args, "sam_model_cfg", None):
             opts["sam_model_cfg"] = args.sam_model_cfg
         print(f"[cli] local SAM mask refinement enabled: {args.sam_checkpoint}")
+    if getattr(args, "manual_grounding", False):
+        opts["manual_grounding"] = True
     res = run_pipeline(scene,
                        vlm_backend=args.vlm,
                        vlm_model=args.vlm_model,
@@ -90,6 +92,8 @@ def main():
                         "for legacy segment-anything")
     r.add_argument("--yaw", type=float, default=None,
                    help="pin device row yaw in degrees (skips estimation)")
+    r.add_argument("--manual-grounding", action="store_true",
+                   help="open nadir grounding views to draw missed regions")
     r.set_defaults(fn=cmd_run)
 
     args = p.parse_args()

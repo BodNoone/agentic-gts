@@ -323,6 +323,7 @@ def run_pipeline(scene: Scene,
     the VLM grounding.
     """
     opts = opts or {}
+    manual_grounding = bool(opts.get("manual_grounding", False))
     os.makedirs(out_dir, exist_ok=True)
     evals: dict = {}
     perf: dict = {"stages": {}}
@@ -461,7 +462,7 @@ def run_pipeline(scene: Scene,
     # candidates are near-tied (ratio >= 0.85). Unpinned yaw only.
     from agentic_gts.segment.orientation import yaw_arbitration_needed
     arbitrated = False
-    if ("yaw" not in opts and info.get("candidates")
+    if (not manual_grounding and "yaw" not in opts and info.get("candidates")
             and info.get("yaw_source") != "wall"
             and yaw_arbitration_needed(info, yaw_suspect)):
         import shutil
@@ -479,7 +480,8 @@ def run_pipeline(scene: Scene,
             tdir = os.path.join(out_dir,
                                 "yaw_trial_%+d" % round(math.degrees(cy)))
             os.makedirs(tdir, exist_ok=True)
-            ok = ground_stage(scene, judge, tdir)
+            ok = ground_stage(scene, judge, tdir,
+                              manual_edit=manual_grounding)
             n_boxes = len(scene.boxes) if ok else 0
             d = None
             if ok and len(scene.boxes) >= 2:
@@ -519,7 +521,8 @@ def run_pipeline(scene: Scene,
             _diag_support(scene)
             _eval("stageG")
             _render_stage(scene, "stageG_ground", out_dir, gt_boxes)
-    if not arbitrated and ground_stage(scene, judge, out_dir):
+    if not arbitrated and ground_stage(
+            scene, judge, out_dir, manual_edit=manual_grounding):
         # NOTE: the row SPLIT no longer runs here -- it moved into
         # the agent loop, AFTER the per-box local refinement (SAM).
         # User-directed order: grounding -> refine each region ->
@@ -537,7 +540,8 @@ def run_pipeline(scene: Scene,
         # groundview was tilted and the VLM's AABBs over skewed rows
         # are unreliable -> correct the yaw and re-ground ONCE. Never
         # fires when the render was already straight.
-        if "yaw" not in opts and len(scene.boxes) >= 2:
+        if (not manual_grounding and "yaw" not in opts
+                and len(scene.boxes) >= 2):
             from agentic_gts.segment.orientation import seed_axis_delta
             # top cut = the FIT pool's own (z_top + 0.10): the vote
             # pool must match what the seed fit measured against, or
@@ -560,7 +564,8 @@ def run_pipeline(scene: Scene,
                       f"weighted median) -> re-rendering + re-grounding")
                 scene.meta["yaw"] = new_yaw
                 opts["yaw"] = new_yaw
-                if ground_stage(scene, judge, out_dir):
+                if ground_stage(scene, judge, out_dir,
+                                manual_edit=manual_grounding):
                     _diag_support(scene)
                     _eval("stageG_reground")
                     _render_stage(scene, "stageG_ground", out_dir,

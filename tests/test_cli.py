@@ -20,6 +20,7 @@ def test_run_parser_keeps_local_and_sam_options(monkeypatch):
         "--vlm", "local", "--vlm-model", "local-checkpoint",
         "--sam-checkpoint", "sam.pt", "--sam-model-cfg", "sam.yaml",
         "--yaw", "15", "--out", "runs/test",
+        "--manual-grounding",
     ])
 
     cli.main()
@@ -30,6 +31,7 @@ def test_run_parser_keeps_local_and_sam_options(monkeypatch):
     assert captured["sam_checkpoint"] == "sam.pt"
     assert captured["sam_model_cfg"] == "sam.yaml"
     assert captured["yaw"] == 15.0
+    assert captured["manual_grounding"] is True
 
 
 @pytest.mark.parametrize("removed_args", [

@@ -21,7 +21,7 @@ import math
 
 import numpy as np
 
-from agentic_gts.core.models import DeviceType, OrientedBox
+from agentic_gts.core.models import BoxSource, DeviceType, OrientedBox
 from agentic_gts.agent.hallucination import (filter_hallucination_rects,
                                               save_debug_png)
 
@@ -1813,7 +1813,63 @@ def _huge_rect(r, W: int, H: int, max_frac: float = _MAX_RECT_FRAC) -> bool:
 # ---------- grounding stage ----------
 
 
-def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
+def _edit_ground_rects(img, rects):
+    """Interactively add pixel rectangles to one rendered nadir view."""
+    import matplotlib
+    matplotlib.use("TkAgg", force=True)
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+    from matplotlib.widgets import RectangleSelector
+
+    additions = []
+    fig, ax = plt.subplots(figsize=(12, 9))
+    ax.imshow(img)
+    ax.set_title("Cyan: VLM regions | Yellow: manual additions | "
+                 "Left-drag adds; Enter accepts, Esc cancels")
+    ax.axis("off")
+    for r in rects:
+        ax.add_patch(Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1],
+                               fill=False, edgecolor="#20d8e8", linewidth=1.5))
+    drawn = []
+
+    def on_select(start, end):
+        if start.xdata is None or start.ydata is None \
+                or end.xdata is None or end.ydata is None:
+            return
+        x0, x1 = sorted((float(start.xdata), float(end.xdata)))
+        y0, y1 = sorted((float(start.ydata), float(end.ydata)))
+        if x1 - x0 < 4 or y1 - y0 < 4:
+            return
+        additions.append((x0, y0, x1, y1, "manual"))
+        patch = Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False,
+                          edgecolor="#ffcc33", linewidth=2)
+        ax.add_patch(patch)
+        drawn.append(patch)
+        fig.canvas.draw_idle()
+
+    selector = RectangleSelector(
+        ax, on_select, useblit=True, button=[1], minspanx=4, minspany=4,
+        spancoords="pixels", interactive=False)
+
+    def on_key(event):
+        if event.key == "enter":
+            plt.close(fig)
+        elif event.key == "escape":
+            additions.clear()
+            plt.close(fig)
+        elif event.key in ("backspace", "delete") and additions:
+            additions.pop()
+            drawn.pop().remove()
+            fig.canvas.draw_idle()
+
+    fig.canvas.mpl_connect("key_press_event", on_key)
+    plt.show(block=True)
+    _ = selector
+    return additions
+
+
+def ground_stage(scene, judge, out_dir: str | None = None,
+                 manual_edit: bool = False) -> bool:
     """Replace scene.boxes with VLM-grounded per-region boxes.
 
     ONE global NADIR view (rows axis-aligned, exact footprint capture,
@@ -1891,6 +1947,11 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
                 save_debug_png(img, hdiag, os.path.join(
                     out_dir, f"hallucination_{fname}"))
         print(f"[ground] view {fname}: {len(rects)} regions")
+        if manual_edit and not fname.endswith(("_L.png", "_R.png")):
+            manual_rects = _edit_ground_rects(img, rects)
+            rects.extend(manual_rects)
+            if manual_rects:
+                print(f"[ground] manual editor: {len(manual_rects)} region(s) added")
         views.append((img, cam, W, H, fname, rects, off))
         # ---- recall tilt views (user direction 1) ----
         # Two extra cameras slightly tilted toward +/- across-row, on
@@ -2053,11 +2114,12 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
         # VLM rects never merge -- the VLM's own "two rects = two
         # instances" judgment outranks any density probe. Only over-split
         # pieces of ONE rect (deep/long-split siblings) may heal.
-        rect_id = "{:.2f},{:.2f},{:.2f},{:.2f}".format(*rect_r)
+        rect_geom = rect_r[:4]
+        rect_id = "{:.2f},{:.2f},{:.2f},{:.2f}".format(*rect_geom)
         # the rect's own LOCAL floor (stepped rooms) comes from ITS OWN
         # points via floor_at (per-point median) -- not a scalar at the
         # rect CENTRE, which lifted the box onto the wrong step
-        bbs = _fit_region_boxes(pts_fit, rect_r, floor_at=fl_local,
+        bbs = _fit_region_boxes(pts_fit, rect_geom, floor_at=fl_local,
                                 mesh_mode=is_mesh, seed_top=fit_top,
                                 rect_id=rect_id)
         # _fit_region_boxes (plural): a deep fit -- the VLM drew ONE
@@ -2071,13 +2133,17 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
             # bb.yaw is 0 (row along the rotated-x axis) or pi/2 (row
             # along rotated-y): both rotate into the world by ADDING
             # the frame yaw
+            is_manual = len(rect_r) > 4 and rect_r[4] == "manual"
             box = OrientedBox(center=(float(c[0]), float(c[1]),
-                                      bb.center[2]),
+                                       bb.center[2]),
                               size=bb.size, yaw=yaw + float(bb.yaw),
                               device_type=DeviceType.RACK,
+                              source=(BoxSource.MANUAL if is_manual
+                                      else BoxSource.COARSE_SEG),
                                meta={"grounded": True, "view": source,
-                                    "n_pts": bb.meta.get("n_pts", 0),
-                                    "rect_id": bb.meta.get("rect_id")})
+                                     "manual": is_manual,
+                                     "n_pts": bb.meta.get("n_pts", 0),
+                                     "rect_id": bb.meta.get("rect_id")})
             boxes.append(box)
             # the recall net judges coverage on what was ACTUALLY
             # detected: the fitted footprint (row-frame AABB; a pi/2
@@ -2104,8 +2170,13 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
                       f"of {v[4]}): hedge box, not a device row")
                 continue
             rect_r = _frame_rect(cam_v, _shift_rect(r, off_v), 1.0)
-            row_rects.append(rect_r)
-            _fit_ground_rect(rect_r)
+            is_manual = len(r) > 4 and r[4] == "manual"
+            if is_manual:
+                rect_r = (*rect_r, "manual")
+            row_rects.append(rect_r[:4])
+            _fit_ground_rect(rect_r,
+                             source="manual" if is_manual
+                             else "nadir")
     # PASS 2 -- tilt views are RECALL-ONLY (user report: red boxes
     # merging devices the colored rects showed apart): a tilted
     # camera's back-projection is perspective-INFLATED (the image rect
@@ -2259,12 +2330,16 @@ def ground_stage(scene, judge, out_dir: str | None = None) -> bool:
     nadir_boxes = [b for b in boxes if b.meta.get("view") != "tilt"]
     tilt_boxes = [b for b in boxes if b.meta.get("view") == "tilt"]
     dedup = []
-    for b in sorted(nadir_boxes, key=lambda x: -int(x.meta.get("n_pts", 0))):
+    for b in sorted(nadir_boxes,
+                    key=lambda x: (not x.meta.get("manual", False),
+                                   -int(x.meta.get("n_pts", 0)))):
         if any(b.iou_2d(d) >= 0.5 or b.containment_2d(d) >= 0.85
                for d in dedup):
             continue
         dedup.append(b)
-    for b in sorted(tilt_boxes, key=lambda x: -int(x.meta.get("n_pts", 0))):
+    for b in sorted(tilt_boxes,
+                    key=lambda x: (not x.meta.get("manual", False),
+                                   -int(x.meta.get("n_pts", 0)))):
         if any(b.iou_2d(d) >= 0.2 or b.containment_2d(d) >= 0.3
                for d in dedup):
             continue

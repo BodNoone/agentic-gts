@@ -430,6 +430,36 @@ def test_ground_stage_with_patched_vlm():
     print(f"PASS ground stage end-to-end "
           f"(row1 {rows[0].size[0]:.2f}x{rows[0].size[1]:.2f}, "
           f"row2 {b2.size[0]:.2f}x{b2.size[1]:.2f})")
+
+
+def test_manual_ground_rect_uses_standard_fit_path(monkeypatch):
+    from agentic_gts.agent import ground
+    from agentic_gts.agent.judge import VLMJudge
+    rng = np.random.default_rng(21)
+    pts = np.vstack([_row_points(0.0, 6.0, y=0.0, rng=rng),
+                     _row_points(0.0, 6.0, y=3.0, rng=rng)])
+    scene = Scene(points=pts)
+    scene.meta["yaw"] = 0.0
+    _bootstrap_meta(scene, (-0.5, -0.8, 6.5, 3.8))
+    _, cam, W, H, off = ground._render_topdown(scene, 0.0)
+
+    def pixel_rect(bounds):
+        (xa, xb), (ya, yb) = bounds
+        uv = cam.project_cv(np.column_stack(
+            [[xa, xb, xb, xa], [ya, ya, yb, yb], np.full(4, 1.0)]))
+        return _vlm_px(uv, W, H, off) + ("manual",)
+
+    monkeypatch.setattr(ground, "_edit_ground_rects",
+                        lambda img, rects: [pixel_rect(((0.0, 6.0),
+                                                        (2.2, 3.8)))])
+    judge = VLMJudge(backend="qwen")
+    judge.ground_regions = lambda *a, **k: []
+    assert ground.ground_stage(scene, judge, manual_edit=True)
+    manual = [b for b in scene.boxes if b.source.value == "manual"]
+    assert len(manual) == 1
+    assert manual[0].meta["manual"] is True
+    assert abs(manual[0].center[1] - 3.0) < 0.2
+    assert 5.5 < manual[0].size[0] < 6.5
 def test_fit_region_box_row_along_y():
     """A row running along the ROTATED-Y axis: the fit must ride the
     long side on the yaw axis (yaw = pi/2, size = (length, depth)). A

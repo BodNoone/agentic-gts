@@ -71,7 +71,19 @@ python -m agentic_gts.cli run --point-cloud room.ply \
     --out runs/room1
 ```
 
-### 4. 内部测试与评测工具
+### 4. 手工补充全局 grounding 区域
+
+VLM grounding 后可在每张 nadir groundview 上手工补画漏检区域；新增区域仍通过 Stage G 的点云拟合与去重，再进入 Stage C/D/F：
+
+```bash
+python -m agentic_gts.cli run --point-cloud room.ply \
+    --vlm local --vlm-model /models/qwen3-vl \
+    --manual-grounding --out runs/room1
+```
+
+鼠标左键拖动添加矩形，Enter 接受本视图的标注，Escape 放弃本视图新增内容，Backspace/Delete 撤销最近一个矩形。仅 nadir 视图提供编辑，不修改 VLM 原始候选；手工框在输出 `boxes.json` 中标记为 `source: "manual"`。该选项需要可用的桌面 Matplotlib/Tk 窗口。
+
+### 5. 内部测试与评测工具
 
 合成数据生成器、真值数据和评测指标仍保留在 Python 内部测试工具中，供
 `tests/` 和开发验证使用；它们不再是生产 CLI 子命令或生产后端。
