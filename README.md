@@ -81,7 +81,15 @@ python -m agentic_gts.cli run --point-cloud room.ply \
     --manual-grounding --out runs/room1
 ```
 
-鼠标左键拖动添加矩形，Enter 接受本视图的标注，Escape 放弃本视图新增内容，Backspace/Delete 撤销最近一个矩形。仅 nadir 视图提供编辑，不修改 VLM 原始候选；手工框在输出 `boxes.json` 中标记为 `source: "manual"`。该选项需要可用的桌面 Matplotlib/Tk 窗口。
+有桌面环境时，鼠标左键拖动添加矩形，Enter 接受本视图标注，Escape 放弃本视图新增内容，Backspace/Delete 撤销最近一个矩形。Linux 无 UI/display 时，运行会在输出目录生成 `groundview_manual_editor.html`（多 tile 时每个 nadir 图各一份）；将 HTML 复制到有浏览器的机器打开，完成框选后下载 `manual_rects.json`，再把 JSON 放回运行机器并执行：
+
+```bash
+python -m agentic_gts.cli run --point-cloud room.ply \
+    --vlm local --vlm-model /models/qwen3-vl \
+    --manual-rects runs/room1/manual_rects.json --out runs/room1_manual
+```
+
+浏览器中左键拖动添加黄色矩形，点击手工矩形可删除，青色矩形仅作 VLM 参考；导出的 JSON 可包含多个 view 文件名。仅 nadir 视图可编辑，不修改 VLM 候选；手工框在 `boxes.json` 中标记 `source: "manual"`。
 
 ### 5. 内部测试与评测工具
 

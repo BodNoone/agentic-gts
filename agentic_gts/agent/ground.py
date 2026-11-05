@@ -1868,8 +1868,73 @@ def _edit_ground_rects(img, rects):
     return additions
 
 
+def _write_manual_ground_editor(img, rects, path, view_name):
+    """Write a self-contained browser editor for headless runs."""
+    import base64
+    import io
+    from PIL import Image
+
+    stream = io.BytesIO()
+    Image.fromarray(np.asarray(img).astype(np.uint8)).save(stream, format="PNG")
+    image_data = base64.b64encode(stream.getvalue()).decode("ascii")
+    initial = [[float(r[0]), float(r[1]), float(r[2]), float(r[3])]
+               for r in rects]
+    page = r'''<!doctype html>
+<meta charset="utf-8"><title>Manual Grounding Editor</title>
+<style>
+body{font:14px system-ui;margin:16px;color:#222}#bar{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+button{padding:7px 12px}#wrap{position:relative;width:max-content;max-width:100%;overflow:auto}
+canvas{display:block;max-width:calc(100vw - 36px);height:auto;cursor:crosshair}
+</style>
+<div id="bar"><b>__VIEW__</b><span>Drag to add; click a yellow box to remove it.</span>
+<button id="save">Download manual_rects.json</button></div>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+const image=new Image(), canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+const existing=__RECTS__, rects=[]; let drag=null;
+image.onload=()=>{canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;draw()};
+image.src='data:image/png;base64,__IMAGE__';
+function draw(){ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0);
+ctx.strokeStyle='#20d8e8';ctx.lineWidth=Math.max(2,canvas.width/900);for(const r of existing)ctx.strokeRect(r[0],r[1],r[2]-r[0],r[3]-r[1]);
+ctx.strokeStyle='#ffd22f';ctx.lineWidth=Math.max(2,canvas.width/700);
+for(const r of rects){ctx.strokeStyle='#ffd22f';ctx.lineWidth=Math.max(2,canvas.width/700);ctx.strokeRect(r[0],r[1],r[2]-r[0],r[3]-r[1])}
+if(drag){ctx.strokeStyle='#ff4e42';ctx.lineWidth=2;ctx.strokeRect(drag.x,drag.y,drag.w,drag.h)}}
+function point(e){const b=canvas.getBoundingClientRect();return {x:(e.clientX-b.left)*canvas.width/b.width,y:(e.clientY-b.top)*canvas.height/b.height}}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);const p=point(e);drag={x:p.x,y:p.y,w:0,h:0};draw()};
+canvas.onpointermove=e=>{if(!drag)return;const p=point(e);drag.w=p.x-drag.x;drag.h=p.y-drag.y;draw()};
+canvas.onpointerup=e=>{if(!drag)return;let x0=Math.min(drag.x,drag.x+drag.w),x1=Math.max(drag.x,drag.x+drag.w),y0=Math.min(drag.y,drag.y+drag.h),y1=Math.max(drag.y,drag.y+drag.h);
+if(x1-x0>4&&y1-y0>4){let i=rects.findIndex(r=>x0>=r[0]&&y0>=r[1]&&x1<=r[2]&&y1<=r[3]);if(i>=0)rects.splice(i,1);else rects.push([x0,y0,x1,y1])}drag=null;draw()};
+document.getElementById('save').onclick=()=>{const data={"__VIEW__":rects};const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download='manual_rects.json';a.click();URL.revokeObjectURL(a.href)};
+</script>'''
+    page = (page.replace("__VIEW__", view_name)
+            .replace("__RECTS__", __import__("json").dumps(initial))
+            .replace("__IMAGE__", image_data))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(page)
+
+
+def _manual_rects_for_view(path, view_name, width, height):
+    import json
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    rects = data.get(view_name, []) if isinstance(data, dict) else data
+    result = []
+    for rect in rects:
+        if not isinstance(rect, (list, tuple)) or len(rect) < 4:
+            continue
+        x0, y0, x1, y1 = map(float, rect[:4])
+        x0, x1 = sorted((max(0.0, min(width, x0)),
+                         max(0.0, min(width, x1))))
+        y0, y1 = sorted((max(0.0, min(height, y0)),
+                         max(0.0, min(height, y1))))
+        if x1 - x0 >= 4 and y1 - y0 >= 4:
+            result.append((x0, y0, x1, y1, "manual"))
+    return result
+
+
 def ground_stage(scene, judge, out_dir: str | None = None,
-                 manual_edit: bool = False) -> bool:
+                 manual_edit: bool = False,
+                 manual_rects_path: str | None = None) -> bool:
     """Replace scene.boxes with VLM-grounded per-region boxes.
 
     ONE global NADIR view (rows axis-aligned, exact footprint capture,
@@ -1947,8 +2012,30 @@ def ground_stage(scene, judge, out_dir: str | None = None,
                 save_debug_png(img, hdiag, os.path.join(
                     out_dir, f"hallucination_{fname}"))
         print(f"[ground] view {fname}: {len(rects)} regions")
-        if manual_edit and not fname.endswith(("_L.png", "_R.png")):
-            manual_rects = _edit_ground_rects(img, rects)
+        if (manual_edit or manual_rects_path) \
+                and not fname.endswith(("_L.png", "_R.png")):
+            if manual_rects_path:
+                manual_rects = _manual_rects_for_view(
+                    manual_rects_path, fname, W, H)
+            else:
+                manual_rects = None
+                if (os.name == "nt" or os.environ.get("DISPLAY")
+                        or os.environ.get("WAYLAND_DISPLAY")):
+                    try:
+                        manual_rects = _edit_ground_rects(img, rects)
+                    except Exception as e:
+                        print(f"[ground] desktop editor unavailable "
+                              f"({type(e).__name__}: {e}); using browser editor")
+                if manual_rects is None:
+                    manual_rects = []
+                    if out_dir:
+                        html_path = os.path.join(
+                            out_dir, fname[:-4] + "_manual_editor.html")
+                        _write_manual_ground_editor(
+                            img, rects, html_path, fname)
+                        print(f"[ground] browser editor written to "
+                              f"{html_path}; export JSON and rerun with "
+                              f"--manual-rects manual_rects.json")
             rects.extend(manual_rects)
             if manual_rects:
                 print(f"[ground] manual editor: {len(manual_rects)} region(s) added")

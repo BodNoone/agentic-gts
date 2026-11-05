@@ -452,6 +452,7 @@ def test_manual_ground_rect_uses_standard_fit_path(monkeypatch):
     monkeypatch.setattr(ground, "_edit_ground_rects",
                         lambda img, rects: [pixel_rect(((0.0, 6.0),
                                                         (2.2, 3.8)))])
+    monkeypatch.setenv("DISPLAY", ":test")
     judge = VLMJudge(backend="qwen")
     judge.ground_regions = lambda *a, **k: []
     assert ground.ground_stage(scene, judge, manual_edit=True)
@@ -460,6 +461,27 @@ def test_manual_ground_rect_uses_standard_fit_path(monkeypatch):
     assert manual[0].meta["manual"] is True
     assert abs(manual[0].center[1] - 3.0) < 0.2
     assert 5.5 < manual[0].size[0] < 6.5
+
+
+def test_headless_manual_editor_exports_valid_pixel_rects(tmp_path):
+    from agentic_gts.agent.ground import (
+        _manual_rects_for_view, _write_manual_ground_editor)
+    image = np.zeros((20, 30, 3), dtype=np.uint8)
+    html = tmp_path / "groundview_manual_editor.html"
+    _write_manual_ground_editor(image, [(1, 2, 10, 12, "device")],
+                                str(html), "groundview.png")
+    text = html.read_text(encoding="utf-8")
+    assert "data:image/png;base64," in text
+    assert "20d8e8" in text and "ffd22f" in text
+    assert "groundview.png" in text
+
+    rects_path = tmp_path / "manual_rects.json"
+    rects_path.write_text(
+        '{"groundview.png": [[2, 3, 12, 15], [-2, 4, 40, 8], [5, 5, 6, 8]]}',
+        encoding="utf-8")
+    rects = _manual_rects_for_view(str(rects_path), "groundview.png", 30, 20)
+    assert rects == [(2.0, 3.0, 12.0, 15.0, "manual"),
+                     (0.0, 4.0, 30.0, 8.0, "manual")]
 def test_fit_region_box_row_along_y():
     """A row running along the ROTATED-Y axis: the fit must ride the
     long side on the yaw axis (yaw = pi/2, size = (length, depth)). A
