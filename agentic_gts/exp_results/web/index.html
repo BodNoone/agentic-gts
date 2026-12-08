@@ -1,0 +1,104 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>武汉光谷 · 城市漫游 v0.3</title>
+<style>
+  :root {
+    --bg: #0b1015;
+    --fg: #e8eef4;
+    --dim: #93a6b6;
+    --acc: #4ea1ff;
+    --line: rgba(255,255,255,.10);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 13px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; overflow: hidden; }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; }
+
+  .panel {
+    position: fixed; backdrop-filter: blur(14px);
+    background: rgba(12,18,24,.70); border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  #hud { top: 16px; left: 16px; width: 274px; }
+  #hud h1 { margin: 0 0 2px; font-size: 15px; font-weight: 600; letter-spacing: .3px; }
+  #hud .sub { color: var(--dim); font-size: 11px; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0;
+    border-top: 1px solid var(--line); font-size: 12px; }
+  .row:first-of-type { border-top: 0; }
+  .row span:last-child { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .row span:first-child { color: var(--dim); }
+  .note { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line);
+    color: #9fb4c5; font-size: 11px; line-height: 1.55; }
+  .note b { color: #d6b26a; font-weight: 600; }
+
+  #tools { bottom: 16px; left: 16px; display: flex; gap: 6px; padding: 8px; }
+  button {
+    font: inherit; font-size: 12px; color: var(--fg); cursor: pointer;
+    background: rgba(255,255,255,.06); border: 1px solid var(--line);
+    border-radius: 7px; padding: 6px 11px; transition: .15s;
+  }
+  button:hover { background: rgba(255,255,255,.13); }
+  button.on { background: rgba(78,161,255,.22); border-color: rgba(78,161,255,.5); color: #cfe4ff; }
+
+  #legend { bottom: 16px; right: 16px; width: 196px; }
+  #walkHint { bottom: 16px; left: 50%; transform: translateX(-50%); padding: 7px 13px;
+    font-size: 12px; color: #b9cada; display: none; }
+  #walkHint.show { display: block; }
+  #walkHint b { color: #eaf2fb; font-weight: 600; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+    margin-right: 7px; vertical-align: -1px; }
+
+  #loading { position: fixed; inset: 0; display: grid; place-content: center;
+    background: var(--bg); color: var(--dim); z-index: 20; transition: opacity .5s; }
+  #loading .bar { width: 220px; height: 2px; background: rgba(255,255,255,.1);
+    margin-top: 12px; overflow: hidden; }
+  #loading .bar i { display: block; height: 100%; width: 40%; background: var(--acc);
+    animation: slide 1.1s ease-in-out infinite; }
+  @keyframes slide { 0% { margin-left: -40% } 100% { margin-left: 100% } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="hud" class="panel">
+  <h1>武汉光谷 · 城市漫游</h1>
+  <div class="sub" id="sub">加载中</div>
+  <div class="row"><span>范围</span><span id="extent">—</span></div>
+  <div class="row"><span>数据</span><span id="mpp">—</span></div>
+  <div class="row"><span>建筑</span><span id="count">—</span></div>
+  <div class="row"><span>帧率</span><span id="fps">—</span></div>
+  <div class="row"><span>渲染倍率</span><span id="q">—</span></div>
+  <div class="row"><span>视角高度</span><span id="alt">—</span></div>
+  <div class="note">建筑轮廓取自 OpenStreetMap 实测数据，屋顶颜色从卫星影像采样，
+    地标高度按公开资料核定。<b>其余 89% 高度为推断值</b>（体量—类型—区位模型，按街块归并），标为 B 级。</div>
+</div>
+
+<div id="tools" class="panel">
+  <button id="btnBuild" class="on">建筑</button>
+  <button id="btnGround">卫星影像</button>
+  <button id="btnWalk">街道</button>
+  <button id="btnFly">巡游</button>
+  <button id="btnTop">俯视</button>
+</div>
+
+<div id="walkHint" class="panel">街道模式：<b>WASD</b> 行走 · <b>Shift</b> 跑 · 按住鼠标拖动转视角</div>
+
+<div id="legend" class="panel">
+  <div class="row"><span><i class="sw" style="background:#c9c3b6"></i>住宅</span><span>3–33 层</span></div>
+  <div class="row"><span><i class="sw" style="background:#a8bccd"></i>办公</span><span>至 190 m</span></div>
+  <div class="row"><span><i class="sw" style="background:#c2bdb2"></i>商业 / 零售</span><span>1–5 层</span></div>
+  <div class="row"><span><i class="sw" style="background:#b8bdb8"></i>工业 / 厂房</span><span>1–3 层</span></div>
+  <div class="row"><span><i class="sw" style="background:#d6cfbc"></i>学校 / 公共</span><span>1–8 层</span></div>
+</div>
+
+<div id="loading"><div>正在构建场景…<div class="bar"><i></i></div></div></div>
+
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js" } }
+</script>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
